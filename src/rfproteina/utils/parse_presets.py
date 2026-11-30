@@ -13,8 +13,8 @@ from atomworks.io.config import ParseConfig
 RCSB_WITH_METALS: ParseConfig = ParseConfig(
     # --- PrepareConfig fields ---
     add_missing_atoms=True,
-    # Allow covalent + metal coordination bonds (dropout of some metal coordination bonds happens later)
-    add_bond_types_from_struct_conn=("covale", "metalc"),
+    # Allow covalent, disulfide, and metal coordination bonds (dropout of some metal coordination bonds happens later)
+    add_bond_types_from_struct_conn=("covale", "disulf", "metalc"),
     remove_ccds=tuple(CRYSTALLIZATION_AIDS),
     remove_waters=True,
     fix_ligands_at_symmetry_centers=True,
@@ -42,7 +42,7 @@ RCSB_WITH_METALS: ParseConfig = ParseConfig(
     save_to_cache=False,
     load_from_cache=False,
 )
-"""Like the ``"rcsb"`` preset, but also keeps metal coordination bonds from ``struct_conn``."""
+"""Like the ``"rcsb"`` preset, but also keeps disulfide and metal coordination bonds from ``struct_conn``."""
 
 DISTILLATION: ParseConfig = RCSB_WITH_METALS.replace(
     add_missing_atoms=False,

@@ -63,7 +63,7 @@ structure. `rfproteina.utils.parse_presets` has one for each situation you are l
 
 | You have | Use | Why |
 | --- | --- | --- |
-| A fresh structure from the PDB or AlphaFold, not yet annotated | `RCSB_WITH_METALS` | Adds missing atoms, reads covalent and metal bonds, strips waters and crystallization aids — the cleanup a raw structure usually needs before you can condition on it |
+| A fresh structure from the PDB or AlphaFold, not yet annotated | `RCSB_WITH_METALS` | Adds missing atoms, reads covalent, disulfide, and metal bonds, strips waters and crystallization aids — the cleanup a raw structure usually needs before you can condition on it |
 | A CIF you (or someone else) already annotated, that you want to inspect or edit further | `ANNOTATED_CIF` | Makes minimal structural changes and loads the conditions already saved in the file, so you do not lose them |
 
 ```{warning}
