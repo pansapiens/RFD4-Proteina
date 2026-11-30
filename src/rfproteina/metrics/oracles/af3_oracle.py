@@ -267,6 +267,38 @@ def _is_implicit_backbone_link(res_name_i: str, atom_name_i: str, res_name_j: st
     return (res_name_i in STANDARD_AA) != (res_name_j in STANDARD_AA)
 
 
+def _is_oracle_unemitted_bond(
+    btype: int,
+    is_polymer_i: bool,
+    is_polymer_j: bool,
+    chain_i: str,
+    res_i: int,
+    atom_i: str,
+    chain_j: str,
+    res_j: int,
+    atom_j: str,
+) -> bool:
+    """Whether an input inter-residue bond is omitted from AF3/OF3/AF2 output ``_struct_conn``.
+
+    AlphaFold 3 and OpenFold 3 only write ``polymer_ligand_bonds`` and ``ligand_ligand_bonds``
+    into output ``_struct_conn`` (``structure_cleaning.create_empty_output_struc_and_layout``)
+    and drop non-covalent metal coordination bonds (``clean_structure(covalent_bonds_only=True)``),
+    while AF2 writes no ``_struct_conn`` entries at all. Adjacent same-chain polymer backbone
+    links are reconstructed by AtomWorks from sequence order and remain required; non-consecutive
+    polymer-polymer bonds (e.g. intra- or inter-chain disulfides, isopeptide crosslinks, cyclic
+    closures) and metal coordination bonds are not emitted by the oracle and must not fail
+    coordinate transfer when absent from its output.
+    """
+    if btype == int(struc.BondType.COORDINATION):
+        return True
+    if is_polymer_i and is_polymer_j:
+        is_adjacent_backbone = (
+            chain_i == chain_j and abs(res_i - res_j) == 1 and atom_i != atom_j and _is_backbone_link(atom_i, atom_j)
+        )
+        return not is_adjacent_backbone
+    return False
+
+
 _OF3_PROVENANCE_FILENAME = "of3_ported_weights.provenance.json"
 # Custom CCD codes shaped like the one tests/e2e uses for its user-CCD heme.
 _ATOMIZED_CODE_FORMAT = "L:{index}"
@@ -1028,43 +1060,60 @@ class AF3Oracle(OracleMetric):
 
     @staticmethod
     def _validate_inter_residue_bonds(input_array: AtomArray, af3_array: AtomArray) -> None:
-        """Assert input and AF3 inter-residue bond graphs match, atomized-to-unatomized backbone links aside.
+        """Assert input and AF3 inter-residue bond graphs match on bonds the oracle emits.
+
+        Atomized-to-unatomized backbone links are skipped on both sides. Input bonds that
+        AF3/OF3/AF2 structurally omit from output ``_struct_conn`` (non-consecutive
+        polymer-polymer crosslinks such as disulfides/isopeptides/cyclic closures, and metal
+        coordination bonds) are allowed to be absent from ``af3_array``, while still being
+        accepted if present so unexpected extra bonds on ``af3_array`` always fail.
 
         Raises:
-          ValueError: If the compared bond sets differ in either direction.
+          ValueError: If any expected input bond is missing from ``af3_array``, or if
+            ``af3_array`` contains an inter-residue bond absent from ``input_array``.
         """
 
-        def _keys(arr: AtomArray) -> set[tuple]:
-            """Convert an AtomArray into a set of inter-residue bond endpoint pairs."""
+        def _keys(arr: AtomArray) -> tuple[set[tuple], set[tuple]]:
+            """Return ``(all_bonds, expected_in_oracle)`` inter-residue bond endpoint pairs."""
             if arr.bonds is None:
-                return set()
+                return set(), set()
+            bonds = arr.bonds.as_array()
+            if bonds.size == 0:
+                return set(), set()
 
             # Renumber for safety (in the event AF3 may have renumbered differently from us)
             renumbered = AF3Oracle._renumber_res_ids_per_chain(arr)
+            ensure_annotations(renumbered, "is_polymer")
             chain_id = renumbered.chain_id
             res_id = renumbered.res_id
+            res_name = renumbered.res_name
             atom_name = renumbered.atom_name
+            is_polymer = renumbered.is_polymer
 
             # Build up sorted tuples of ((chain_id, res_id, atom_name), (chain_id, res_id, atom_name)) for each bond
-            out: set[tuple] = set()
-            res_name = renumbered.res_name
-            for i, j, _btype in renumbered.bonds.as_array():
-                if chain_id[i] == chain_id[j] and res_id[i] == res_id[j]:
+            all_bonds: set[tuple] = set()
+            expected_bonds: set[tuple] = set()
+            for i, j, btype in bonds:
+                c_i, r_i, a_i = str(chain_id[i]), int(res_id[i]), str(atom_name[i])
+                c_j, r_j, a_j = str(chain_id[j]), int(res_id[j]), str(atom_name[j])
+                if c_i == c_j and r_i == r_j:
                     continue
-                if _is_implicit_backbone_link(str(res_name[i]), str(atom_name[i]), str(res_name[j]), str(atom_name[j])):
+                if _is_implicit_backbone_link(str(res_name[i]), a_i, str(res_name[j]), a_j):
                     continue
-                ep1 = (str(chain_id[i]), int(res_id[i]), str(atom_name[i]))
-                ep2 = (str(chain_id[j]), int(res_id[j]), str(atom_name[j]))
-                out.add(tuple(sorted([ep1, ep2])))
+                key = tuple(sorted([(c_i, r_i, a_i), (c_j, r_j, a_j)]))
+                all_bonds.add(key)
+                if not _is_oracle_unemitted_bond(
+                    int(btype), bool(is_polymer[i]), bool(is_polymer[j]), c_i, r_i, a_i, c_j, r_j, a_j
+                ):
+                    expected_bonds.add(key)
 
-            return out
+            return all_bonds, expected_bonds
 
-        # Ensure the sets of inter-residue bonds match exactly
-        inp = _keys(input_array)
-        af3 = _keys(af3_array)
-        if inp != af3:
-            missing = sorted(inp - af3)
-            extra = sorted(af3 - inp)
+        inp_all, inp_expected = _keys(input_array)
+        af3_all, _ = _keys(af3_array)
+        missing = sorted(inp_expected - af3_all)
+        extra = sorted(af3_all - inp_all)
+        if missing or extra:
             raise ValueError(
                 f"AF3 inter-residue bond graph differs from input (missing in AF3: {missing}; extra in AF3: {extra})"
             )

@@ -233,6 +233,107 @@ def test_validate_inter_residue_bonds_extra_raises(lencapavir_design_with_covale
         AF3Oracle._validate_inter_residue_bonds(aa, af3)
 
 
+def test_validate_inter_residue_bonds_allows_omitted_disulfides():
+    """AF3/OF3/AF2 omit intra-chain disulfides from ``_struct_conn``; extra disulfides still fail."""
+    with_disulf = parse(TEST_DATA_DIR / "cyclic_peptides" / "cpsea_disulfide_7bob.cif.gz", config=ANNOTATED_CIF)[
+        "asym_unit"
+    ][0]
+    bonds = with_disulf.bonds.as_array()
+    is_disulf = (
+        (with_disulf.res_name[bonds[:, 0]] == "CYS")
+        & (with_disulf.atom_name[bonds[:, 0]] == "SG")
+        & (with_disulf.res_name[bonds[:, 1]] == "CYS")
+        & (with_disulf.atom_name[bonds[:, 1]] == "SG")
+    )
+    assert is_disulf.sum() == 1
+    without_disulf = with_disulf.copy()
+    without_disulf.bonds = struc.BondList(with_disulf.array_length(), bonds[~is_disulf])
+
+    # Omitted on AF3/AF2 side -> allowed
+    AF3Oracle._validate_inter_residue_bonds(with_disulf, without_disulf)
+    AF2Oracle._validate_inter_residue_bonds(with_disulf, without_disulf)
+    # Present on both sides -> also allowed (forward-compatible)
+    AF3Oracle._validate_inter_residue_bonds(with_disulf, with_disulf.copy())
+    # Unexpected disulfide added on AF3 side -> still raises
+    with pytest.raises(ValueError, match="inter-residue bond graph"):
+        AF3Oracle._validate_inter_residue_bonds(without_disulf, with_disulf)
+
+
+def test_validate_inter_residue_bonds_allows_omitted_inter_chain_disulfide():
+    """An inter-chain polymer disulfide omitted from oracle output passes validation."""
+    aa = AtomArray(4)
+    aa.chain_id = np.array(["A", "A", "B", "B"])
+    aa.res_id = np.array([1, 2, 1, 2])
+    aa.res_name = np.array(["CYS", "ALA", "CYS", "ALA"])
+    aa.atom_name = np.array(["SG", "CA", "SG", "CA"])
+    aa.element = np.array(["S", "C", "S", "C"])
+    aa.coord = np.zeros((4, 3), dtype=np.float32)
+
+    inp = aa.copy()
+    inp.bonds = struc.BondList(4, np.array([[0, 2, int(struc.BondType.SINGLE)]]))
+    af3 = aa.copy()
+    af3.bonds = struc.BondList(4)
+    AF3Oracle._validate_inter_residue_bonds(inp, af3)
+
+
+@pytest.mark.parametrize(
+    "fixture_name",
+    [
+        "cpsea_disulfide_7bob.cif.gz",
+        "cpsea_isopeptide_6rlv.cif.gz",
+        "cpsea_head_tail_4djs.cif.gz",
+    ],
+)
+def test_validate_inter_residue_bonds_allows_omitted_cyclic_crosslinks(fixture_name):
+    """Polymer-polymer cyclic closures (disulfide, isopeptide, head-to-tail) omitted by AF3 pass."""
+    inp = parse(TEST_DATA_DIR / "cyclic_peptides" / fixture_name, config=ANNOTATED_CIF)["asym_unit"][0]
+    af3 = inp.copy()
+    bonds = af3.bonds.as_array()
+    # Keep intra-residue bonds and consecutive same-chain backbone bonds (what AF3 output parsing reconstructs).
+    same_res = (af3.chain_id[bonds[:, 0]] == af3.chain_id[bonds[:, 1]]) & (
+        af3.res_id[bonds[:, 0]] == af3.res_id[bonds[:, 1]]
+    )
+    adj_backbone = (
+        (af3.chain_id[bonds[:, 0]] == af3.chain_id[bonds[:, 1]])
+        & (np.abs(af3.res_id[bonds[:, 0]] - af3.res_id[bonds[:, 1]]) == 1)
+        & np.isin(af3.atom_name[bonds[:, 0]], ["C", "N"])
+        & np.isin(af3.atom_name[bonds[:, 1]], ["C", "N"])
+    )
+    af3.bonds = struc.BondList(af3.array_length(), bonds[same_res | adj_backbone])
+    assert af3.bonds.as_array().shape[0] < inp.bonds.as_array().shape[0]
+
+    AF3Oracle._validate_inter_residue_bonds(inp, af3)
+
+
+def test_validate_inter_residue_bonds_allows_omitted_metal_coordination(lencapavir_design_with_covale):
+    """Metal coordination (``BondType.COORDINATION``) omitted by AF3 passes; covalent links stay checked."""
+    aa = lencapavir_design_with_covale.copy()
+    protein_atom = int(np.where(aa.chain_id == "A")[0][0])
+    ligand_atom = int(np.where(aa.chain_id == "B")[0][0])
+    with_metalc = aa.copy()
+    bonds = with_metalc.bonds.as_array().tolist() + [[protein_atom, ligand_atom, int(struc.BondType.COORDINATION)]]
+    with_metalc.bonds = struc.BondList(with_metalc.array_length(), np.asarray(bonds))
+
+    AF3Oracle._validate_inter_residue_bonds(with_metalc, aa)
+
+
+def test_validate_inter_residue_bonds_missing_adjacent_backbone_raises(lencapavir_design_with_covale):
+    """Dropping an adjacent same-chain peptide bond on the AF3 side still raises."""
+    aa = lencapavir_design_with_covale.copy()
+    af3 = aa.copy()
+    bonds = af3.bonds.as_array()
+    peptide = (
+        (af3.chain_id[bonds[:, 0]] == af3.chain_id[bonds[:, 1]])
+        & (np.abs(af3.res_id[bonds[:, 0]] - af3.res_id[bonds[:, 1]]) == 1)
+        & np.isin(af3.atom_name[bonds[:, 0]], ["C", "N"])
+        & np.isin(af3.atom_name[bonds[:, 1]], ["C", "N"])
+    )
+    first_peptide = int(np.flatnonzero(peptide)[0])
+    af3.bonds = struc.BondList(af3.array_length(), np.delete(bonds, first_peptide, axis=0))
+    with pytest.raises(ValueError, match="inter-residue bond graph"):
+        AF3Oracle._validate_inter_residue_bonds(aa, af3)
+
+
 def test_disambiguate_chain_ids():
     """Chains sharing chain_id but differing by chain_iid receive distinct chain IDs."""
     aa = AtomArray(6)
